@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=https://unpkg.com/@powersync/service-schema@latest/json-schema/powersync-config.json
+# PowerSync Service config (self-hosted).
+
+# Replicate from SQL Server through CDC (see db/powersync.sql).
+replication:
+  connections:
+    - type: mssql
+      # Local-development credential, the same as in db/powersync.sql. Never sa.
+      uri: mssql://powersync_user:Powersync_password1@sqlserver:1433/pos
+      schema: dbo
+      additionalConfig:
+        # The local SQL Server container has a self-signed certificate.
+        # Production: give the Service a trusted certificate (cacert) instead.
+        trustServerCertificate: true
+
+# Bucket storage: a single-node MongoDB replica set.
+storage:
+  type: mongodb
+  uri: mongodb://mongo:27017/powersync
+
+port: 8080
+
+sync_config:
+  path: sync-config.yaml
+
+client_auth:
+  # The API's own JWKS: PowerSync checks the API's tokens against it, so the API's auth doesn't change.
+  jwks_uri: http://server:8081/.well-known/jwks.json
+  audience: ["pos-api"]
+
+telemetry:
+  disable_telemetry_sharing: true

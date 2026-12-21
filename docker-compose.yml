@@ -7,6 +7,8 @@ services:
     environment:
       ACCEPT_EULA: "Y"
       MSSQL_PID: Developer
+      # CDC capture runs as a SQL Server Agent job. Without the Agent, PowerSync never sees a change.
+      MSSQL_AGENT_ENABLED: "true"
       MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD:?Set MSSQL_SA_PASSWORD in .env (cp .env.template .env)}
     volumes:
       - mssql-data:/var/opt/mssql
@@ -32,6 +34,21 @@ services:
     entrypoint: ["/bin/sh", "-c", "/opt/mssql-tools18/bin/sqlcmd -C -S sqlserver -U sa -P \"$$MSSQL_SA_PASSWORD\" -b -v POS_API_PASSWORD=\"$$POS_API_PASSWORD\" -i /db/init.sql"]
     restart: "no"
 
+  # One-shot: prepares the database for PowerSync (db/powersync.sql: CDC, the powersync_user login,
+  # the checkpoints table). Idempotent, so it runs on every `up`, on a new or an existing volume.
+  db-powersync:
+    image: mcr.microsoft.com/mssql/server:2022-CU28-GDR1-ubuntu-22.04
+    platform: linux/amd64
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+    environment:
+      MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD:?Set MSSQL_SA_PASSWORD in .env (cp .env.template .env)}
+    volumes:
+      - ./db:/db:ro
+    entrypoint: ["/bin/sh", "-c", "/opt/mssql-tools18/bin/sqlcmd -C -S sqlserver -U sa -P \"$$MSSQL_SA_PASSWORD\" -b -i /db/powersync.sql"]
+    restart: "no"
+
   server:
     build: ./server
     depends_on:
@@ -47,6 +64,47 @@ services:
       - "8081:8081" # the API port in the API contract
     restart: unless-stopped
 
+  # Replicates SQL Server (through CDC) into buckets and streams them to terminals.
+  powersync:
+    image: journeyapps/powersync-service:1.31.1
+    depends_on:
+      db-powersync:
+        condition: service_completed_successfully
+      mongo-rs-init:
+        condition: service_completed_successfully
+      server: # PowerSync fetches the API's JWKS
+        condition: service_started
+    environment:
+      POWERSYNC_CONFIG_PATH: /config/service.yaml
+    volumes:
+      - ./powersync:/config:ro
+    ports:
+      - "8090:8080" # the PowerSync port in the API contract
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:8080/probes/liveness').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 2s
+      retries: 30
+    restart: unless-stopped
+
+  # PowerSync's bucket storage. Internal to Compose: no host port.
+  mongo:
+    image: mongo:8.0.40
+    command: --replSet rs0 --bind_ip_all --quiet
+    volumes:
+      - mongo-data:/data/db
+    restart: unless-stopped
+
+  # One-shot: starts the replica set (a no-op once it exists).
+  mongo-rs-init:
+    image: mongo:8.0.40
+    depends_on:
+      - mongo
+    restart: on-failure
+    entrypoint: >-
+      mongosh --host mongo:27017 --quiet --eval
+      'try { rs.status() } catch { rs.initiate({ _id: "rs0", members: [{ _id: 0, host: "mongo:27017" }] }) }'
+
 volumes:
   mssql-data:
   api-keys:
+  mongo-data:

@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using PosApi.Auth;
 using PosApi.Data;
@@ -40,6 +41,7 @@ public static class SalesEndpoints
     /// <summary>
     /// Records a sale or a refund. The business rule lives here, on the server: a sale is always accepted
     /// (the money has changed hands); a sale can be refunded only once.
+    /// Safe to repeat: a device that sends its own sale ID gets 200 for a sale that's already here.
     /// </summary>
     static async Task<IResult> CreateSale(SaleRequest request, ClaimsPrincipal user, PosDb db)
     {
@@ -48,6 +50,13 @@ public static class SalesEndpoints
         var storeId = user.StoreId();
 
         await using var tx = await db.Database.BeginTransactionAsync();
+
+        // Uploads are retried (e.g. the connection dropped after we committed), so the same sale can arrive twice.
+        // If it's already here, say so before any business rule: a retried refund must not be told it's already refunded.
+        // Production: an id that exists for another store or terminal also gets 200 here. Return 400 instead,
+        // so the device gets a rejection, not a false success.
+        if (request.Id is { } id && await db.Sales.AnyAsync(s => s.Id == id))
+            return Results.Ok(new CreatedResponse(id));
 
         if (request.Kind == "refund")
         {
@@ -59,14 +68,19 @@ public static class SalesEndpoints
                 .SingleOrDefaultAsync();
             if (original is null)
                 return ApiResults.Error(404, "Sale not found.");
-            if (await db.Sales.AnyAsync(s => s.OriginalSaleId == original.Id))
+            // `Id != request.Id`: a concurrent copy of this same refund isn't "already refunded" (see the catch below).
+            if (await db.Sales.AnyAsync(s => s.OriginalSaleId == original.Id && s.Id != request.Id))
                 return ApiResults.Error(409, "This sale was already refunded.");
             // Production: take the refund amount from the original sale, not from the request.
         }
 
-        // The ID and sold_at come from the database (NEWID(), SYSUTCDATETIME()); store and terminal from the token.
+        // The device's IDs and ring-up time, if it sent them. Guid.Empty and default(DateTime) mean "not set",
+        // so the database defaults (NEWID(), SYSUTCDATETIME()) apply as before. Store and terminal from the token.
+        // Production: check sold_at against the server clock; a device with a wrong clock sends a wrong time.
         var sale = new Sale
         {
+            Id = request.Id ?? Guid.Empty,
+            SoldAt = request.SoldAt?.UtcDateTime ?? default,
             StoreId = storeId,
             TerminalId = user.TerminalId(),
             Total = request.Total,
@@ -74,6 +88,7 @@ public static class SalesEndpoints
             OriginalSaleId = request.Kind == "refund" ? request.OriginalSaleId : null,
             Lines = request.Kind == "refund" ? [] : (request.Lines ?? []).Select(l => new SaleLine
             {
+                Id = l.Id ?? Guid.Empty,
                 StoreId = storeId,
                 ProductId = l.ProductId,
                 Qty = l.Qty,
@@ -81,7 +96,18 @@ public static class SalesEndpoints
             }).ToList(),
         };
         db.Sales.Add(sale);
-        await db.SaveChangesAsync(); // reads back the IDs the database generated
+        try
+        {
+            await db.SaveChangesAsync(); // reads back the IDs the database generated, if any
+        }
+        catch (DbUpdateException e) when (request.Id is not null && e.InnerException is SqlException { Number: 2627 or 2601 })
+        {
+            // Duplicate key: 200 only if a concurrent copy of this sale committed first; otherwise a line ID is taken.
+            await tx.RollbackAsync();
+            return await db.Sales.AnyAsync(s => s.Id == request.Id)
+                ? Results.Ok(new CreatedResponse(request.Id.Value))
+                : ApiResults.Error(400, "A sale line with this ID already exists.");
+        }
         await tx.CommitAsync();
 
         return Results.Created($"/api/sales/{sale.Id}", new CreatedResponse(sale.Id));
