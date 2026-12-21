@@ -1,54 +1,70 @@
-import { useEffect, useState } from 'react'
-import { api, ApiError, type NewSale, type Product, type Sale } from './api'
+import { useQuery, useStatus } from '@powersync/react'
+import { useState, useSyncExternalStore } from 'react'
+import { api } from './api'
+import { db } from './powersync'
+import { rejections } from './uploader'
 
-const UNREACHABLE = "Couldn't reach the server. Check your connection and try again."
+interface Product {
+  id: string
+  sku: string
+  name: string
+  price: number
+}
+
+interface Sale {
+  id: string
+  terminal_id: string
+  sold_at: string
+  total: number
+  kind: 'sale' | 'refund'
+  original_sale_id: string | null
+  items: number
+  refunded: number
+}
+
+/** The same shape as the API's GET /api/sales: the 20 most recent sales and refunds. */
+const recentSalesSql = `
+SELECT s.id, s.terminal_id, s.sold_at, s.total, s.kind, s.original_sale_id,
+       (SELECT COALESCE(SUM(l.qty), 0) FROM sale_lines l WHERE l.sale_id = s.id) AS items,
+       EXISTS (SELECT 1 FROM sales r WHERE r.original_sale_id = s.id) AS refunded
+FROM sales s ORDER BY s.sold_at DESC LIMIT 20`
+
+/** Now, in UTC, in the format SQL Server's DATETIME2 syncs in, so local and synced sales sort together. */
+const nowSql = "strftime('%Y-%m-%dT%H:%M:%f', 'now') || '000000Z'"
 
 export default function App() {
   const terminalId = api.terminalId()
-  const [products, setProducts] = useState<Product[]>([])
-  const [sales, setSales] = useState<Sale[]>([])
   const [cart, setCart] = useState<Product[]>([])
-  const [banner, setBanner] = useState<string | null>(null)
+  // Watched queries: they re-run when a table they read changes, locally or from a sync.
+  const { data: products } = useQuery<Product>('SELECT id, sku, name, price FROM products ORDER BY name')
+  const { data: sales } = useQuery<Sale>(recentSalesSql)
+  const banner = useSyncExternalStore(rejections.subscribe, rejections.get)
 
-  /** Shows what the API returns now. Runs on start, after each write, and on Refresh. No polling. */
-  async function load() {
-    try {
-      setProducts(await api.getProducts())
-      setSales(await api.getSales())
-    } catch (e) {
-      setBanner(errorText(e))
-    }
-  }
-
-  useEffect(() => {
-    load()
-  }, [])
-
-  /** Sends a write. No network, a timeout or a 5xx: the banner, and nothing changes (the cart stays). */
-  async function send(sale: NewSale) {
-    try {
-      await api.postSale(sale)
-    } catch (e) {
-      setBanner(errorText(e))
-      if (e instanceof ApiError && e.status < 500) await load() // a 4xx: the server's error, then what's true now
-      return false
-    }
-    await load()
-    return true
-  }
-
+  /** Records the sale locally, in one transaction. PowerSync uploads it when it can. */
   async function charge() {
-    const sale: NewSale = {
-      kind: 'sale',
-      total: totalCents(cart) / 100,
-      original_sale_id: null,
-      lines: grouped(cart).map(([p, qty]) => ({ product_id: p.id, qty, unit_price: p.price })),
-    }
-    if (await send(sale)) setCart([])
+    const items = [...cart]
+    await db.writeTransaction(async (tx) => {
+      // Upper case: SQL Server's UNIQUEIDENTIFIER syncs back in upper case, and a lower-case ID would come back as a second row.
+      const { id: saleId } = await tx.get<{ id: string }>('SELECT upper(uuid()) AS id')
+      await tx.execute(
+        `INSERT INTO sales (id, terminal_id, sold_at, total, kind) VALUES (?, ?, ${nowSql}, ?, 'sale')`,
+        [saleId, terminalId, totalCents(items) / 100],
+      )
+      for (const [product, qty] of grouped(items)) {
+        await tx.execute(
+          'INSERT INTO sale_lines (id, sale_id, product_id, qty, unit_price) VALUES (upper(uuid()), ?, ?, ?, ?)',
+          [saleId, product.id, qty, product.price],
+        )
+      }
+    })
+    setCart([]) // after the commit, so a failed write keeps the cart
   }
 
-  function refund(sale: Sale) {
-    send({ kind: 'refund', total: sale.total, original_sale_id: sale.id, lines: [] })
+  async function refund(sale: Sale) {
+    await db.execute(
+      `INSERT INTO sales (id, terminal_id, sold_at, total, kind, original_sale_id) VALUES (upper(uuid()), ?, ${nowSql}, ?, 'refund', ?)`,
+      [terminalId, sale.total, sale.id],
+    )
   }
 
   return (
@@ -57,13 +73,11 @@ export default function App() {
         <div className="grow">
           <h1>Register</h1>
           <div className="small">{terminalId}</div>
+          <SyncStatusLine />
         </div>
-        <button data-testid="refresh" className="outlined" onClick={load}>
-          Refresh
-        </button>
       </header>
       <main>
-        {banner && <Banner text={banner} onDismiss={() => setBanner(null)} />}
+        {banner && <Banner text={banner} onDismiss={() => rejections.set(null)} />}
         <section>
           <h2>Catalog</h2>
           <div className="wrap">
@@ -100,9 +114,13 @@ export default function App() {
   )
 }
 
-/** A 4xx shows the server's error text. No network, a timeout or a 5xx: the server is unreachable. */
-function errorText(e: unknown) {
-  return e instanceof ApiError && e.status < 500 ? e.message : UNREACHABLE
+/** "Offline." / "Offline. Changes pending." / "Changes pending." (connected, but uploads failing), or nothing. */
+function SyncStatusLine() {
+  const { connected } = useStatus()
+  const { data } = useQuery<{ pending: number }>('SELECT EXISTS (SELECT 1 FROM ps_crud) AS pending')
+  const pending = data[0]?.pending === 1
+  const text = !connected ? (pending ? 'Offline. Changes pending.' : 'Offline.') : pending ? 'Changes pending.' : null
+  return text && <div data-testid="sync_status" className="small">{text}</div>
 }
 
 /** Money in integer cents, so the cart adds up exactly. */

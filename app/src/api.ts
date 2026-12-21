@@ -10,30 +10,14 @@ export class ApiError extends Error {
   }
 }
 
-export interface Product {
-  id: string
-  sku: string
-  name: string
-  price: number
-}
-
-export interface Sale {
-  id: string
-  terminal_id: string
-  sold_at: string
-  total: number
-  kind: 'sale' | 'refund'
-  original_sale_id: string | null
-  items: number
-  refunded: boolean
-}
-
-/** A sale or refund for POST /api/sales. */
+/** A sale or refund for POST /api/sales, with the device's IDs and ring-up time. Money as a decimal string. */
 export interface NewSale {
+  id: string
   kind: 'sale' | 'refund'
-  total: number
+  sold_at: string
+  total: string
   original_sale_id: string | null
-  lines: { product_id: string; qty: number; unit_price: number }[]
+  lines: { id: string; product_id: string; qty: number; unit_price: string }[]
 }
 
 /** Every call to the API. Network errors and timeouts propagate as they are. */
@@ -63,14 +47,6 @@ class Api {
   private async fetchToken(): Promise<string> {
     const res = await this.request('POST', '/api/auth/token', { terminal_id: this.terminalId() })
     return res.token
-  }
-
-  getProducts(): Promise<Product[]> {
-    return this.send('GET', '/api/products')
-  }
-
-  getSales(): Promise<Sale[]> {
-    return this.send('GET', '/api/sales')
   }
 
   async postSale(sale: NewSale): Promise<void> {
