@@ -1,0 +1,52 @@
+name: sqlserver-react-web-pos
+
+services:
+  sqlserver:
+    image: mcr.microsoft.com/mssql/server:2022-CU28-GDR1-ubuntu-22.04
+    platform: linux/amd64 # no arm64 image: runs under emulation on Apple Silicon
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_PID: Developer
+      MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD:?Set MSSQL_SA_PASSWORD in .env (cp .env.template .env)}
+    volumes:
+      - mssql-data:/var/opt/mssql
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -Q 'SELECT 1' -b -o /dev/null"]
+      interval: 3s
+      retries: 60
+      start_period: 10s
+
+  # One-shot: creates the database, tables, seed and the API's login (db/init.sql), then exits.
+  # Does nothing if the database already exists.
+  db-init:
+    image: mcr.microsoft.com/mssql/server:2022-CU28-GDR1-ubuntu-22.04
+    platform: linux/amd64
+    depends_on:
+      sqlserver:
+        condition: service_healthy
+    environment:
+      MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD:?Set MSSQL_SA_PASSWORD in .env (cp .env.template .env)}
+      POS_API_PASSWORD: ${POS_API_PASSWORD:?Set POS_API_PASSWORD in .env (cp .env.template .env)}
+    volumes:
+      - ./db:/db:ro
+    entrypoint: ["/bin/sh", "-c", "/opt/mssql-tools18/bin/sqlcmd -C -S sqlserver -U sa -P \"$$MSSQL_SA_PASSWORD\" -b -v POS_API_PASSWORD=\"$$POS_API_PASSWORD\" -i /db/init.sql"]
+    restart: "no"
+
+  server:
+    build: ./server
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+    environment:
+      CONNECTION_STRING: Server=sqlserver,1433;Database=pos;User Id=pos_api;Password=${POS_API_PASSWORD:?Set POS_API_PASSWORD in .env (cp .env.template .env)};TrustServerCertificate=True
+      JWT_KEY_PATH: /keys/jwt-signing.pem
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173}
+    volumes:
+      - api-keys:/keys
+    ports:
+      - "8081:8081" # the API port in the API contract
+    restart: unless-stopped
+
+volumes:
+  mssql-data:
+  api-keys:

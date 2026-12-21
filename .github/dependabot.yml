@@ -1,0 +1,71 @@
+# Keeps the pinned versions current: Compose images, the API's images and NuGet packages, the app's npm packages.
+# Major versions are ignored: the migration guide states the versions it was tested with
+# (SQL Server 2022, .NET 10, React, Vite, the PowerSync SDKs), so a major bump goes through a guide review instead.
+# Minor and patch updates arrive as one grouped PR per entry.
+# Dependabot reads this file only from main, so files that differ on a later branch get their own entry
+# with target-branch: docker-compose.yml on powersync-backend (the PowerSync Service and its bucket storage)
+# and app/ on powersync-react (the PowerSync SDK packages).
+version: 2
+updates:
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule:
+      interval: weekly
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+    groups:
+      minor-and-patch:
+        patterns: ["*"]
+  - package-ecosystem: docker-compose
+    directory: /
+    target-branch: powersync-backend
+    schedule:
+      interval: weekly
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+    groups:
+      minor-and-patch:
+        patterns: ["*"]
+  - package-ecosystem: docker
+    directory: /server
+    schedule:
+      interval: weekly
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+    groups:
+      minor-and-patch:
+        patterns: ["*"]
+  - package-ecosystem: nuget
+    directory: /server
+    schedule:
+      interval: weekly
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+    groups:
+      minor-and-patch:
+        patterns: ["*"]
+  - package-ecosystem: npm
+    directory: /app
+    schedule:
+      interval: weekly
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+    groups:
+      minor-and-patch:
+        patterns: ["*"]
+  - package-ecosystem: npm
+    directory: /app
+    target-branch: powersync-react
+    schedule:
+      interval: weekly
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+    groups:
+      minor-and-patch:
+        patterns: ["*"]

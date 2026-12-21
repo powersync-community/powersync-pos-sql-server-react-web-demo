@@ -1,0 +1,114 @@
+:root {
+  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  font-size: 15px;
+  color: #3e2723;
+  background: #fffbf8;
+  --brown: #6d4c41;
+}
+
+body {
+  margin: 0;
+}
+
+h1 {
+  font-size: 22px;
+  font-weight: 500;
+  margin: 0;
+}
+
+h2 {
+  font-size: 16px;
+  font-weight: 600;
+  margin: 0 0 8px;
+}
+
+header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px;
+  background: #f3e9e4;
+}
+
+/* One column on a narrow window, catalog and recent sales side by side on a wide one. */
+main {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  align-items: start;
+  gap: 12px 24px;
+  padding: 12px;
+  max-width: 960px;
+}
+
+.banner {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  padding-left: 12px;
+  border-radius: 12px;
+  background: #ffdad6;
+  color: #410002;
+}
+
+.small {
+  font-size: 13px;
+  color: #5d4037;
+}
+
+.grow {
+  flex: 1;
+}
+
+.wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.row {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px;
+  border-radius: 12px;
+  background: #f7efeb;
+}
+
+.sale {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+  white-space: pre;
+}
+
+button {
+  font: inherit;
+  padding: 8px 14px;
+  border-radius: 20px;
+  border: 1px solid transparent;
+  background: none;
+  color: var(--brown);
+  cursor: pointer;
+}
+
+button.filled {
+  background: var(--brown);
+  color: white;
+}
+
+button.outlined {
+  border-color: #a1887f;
+}
+
+button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
